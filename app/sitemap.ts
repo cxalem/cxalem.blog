@@ -25,7 +25,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
   
 
   const postPages = posts.map((post) => ({
-    url: `${baseUrl}/posts/${post.metadata.slug}`,
+    url: post.metadata.canonical ?? `${baseUrl}/posts/${post.metadata.slug}`,
     lastModified: post.metadata.date ? new Date(post.metadata.date) : new Date(),
     changeFrequency: 'monthly' as const,
     priority: 0.7,

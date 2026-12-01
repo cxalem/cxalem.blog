@@ -31,7 +31,7 @@ export async function generateMetadata({
     };
   }
 
-  const { title, description, tags } = post.metadata;
+  const { title, description, tags, canonical } = post.metadata;
   const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || "https://cxalem.blog";
 
 
@@ -51,10 +51,11 @@ export async function generateMetadata({
     authors: [{ name: "Alejandro", url: "https://cxalem.blog" }],
     creator: "Alejandro",
     publisher: "cxalem.blog",
+    ...(canonical ? { alternates: { canonical } } : {}),
     openGraph: {
       title: title || slug,
       description: description || `Read about ${title || slug} on cxalem.blog`,
-      url: `${baseUrl}/posts/${slug}`,
+      url: canonical ?? `${baseUrl}/posts/${slug}`,
       siteName: "cxalem.blog",
       images: [
         {

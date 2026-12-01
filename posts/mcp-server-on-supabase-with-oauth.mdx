@@ -1,0 +1,109 @@
+---
+title: "Building an MCP server on Supabase with OAuth 2.1"
+date: "2026-11-11"
+description: "How Reserrva runs its MCP server as a Supabase Edge Function: agents sign in as users with OAuth 2.1, and every tool calls the same RPCs as the app."
+tags: ["mcp server supabase", "mcp oauth 2.1", "remote mcp server authentication", "mcp server edge function", "supabase oauth server", "mcp tools rpc"]
+canonical: "https://www.cxalem.blog/posts/mcp-server-on-supabase-with-oauth"
+---
+
+> I'm Alejandro Mena, the founder of Reserrva, where this article was originally published.
+
+Reserrva is a booking platform for people who work by appointment. Alongside the web app and the mobile app for business owners, AI agents can connect through our MCP server. An assistant such as ChatGPT or Claude can find a business, check which slots are free and book one. An owner who grants extra permission can also read and change their own agenda from the assistant.
+
+We run the server as one Supabase Edge Function and use Supabase Auth as the OAuth 2.1 authorization server. The tricky parts were enforcing business permissions and handling differences between MCP hosts.
+
+## One stateless function and one tool catalogue
+
+The server is a single Edge Function that speaks MCP's Streamable HTTP transport over POST. It keeps no session. Each request builds a fresh MCP server and transport and closes them when the answer is sent, because the runtime isolate can be shared between callers and nothing about one call should outlive it.
+
+The tool list is declared once, in a dependency-free TypeScript file that the Edge Function, the web app's discovery documents and a smoke script all read. Each entry says who may call the tool, whether it writes, what it does in words a model reads, and which error codes it can return.
+
+## Tool handlers call Postgres
+
+Tool handlers are thin adapters. They validate arguments with Zod, call Postgres functions through the caller's own Supabase client and return the result with a one-line summary. A few combine multiple reads to enrich the result. Postgres handles slot calculations, pricing and inserts, and we add missing domain rules in migrations.
+
+Here is a simplified handler for cancelling an appointment.
+
+```ts
+server.tool("cancel_appointment", schema, async (args, ctx) => {
+  const input = schema.parse(args);
+  const { data, error } = await ctx.supabase.rpc("cancel_appointment", input);
+  if (error) return toolError(error);
+  return ok("Cancelled.", data);
+});
+```
+
+The web panel is built on the same functions, so the agent surface was an adapter from the start. More on that choice in [putting domain rules in Postgres](/posts/domain-rules-in-postgres-rls-and-rpcs).
+
+## Agents sign in as users
+
+Agents authenticate through Supabase Auth. The MCP client registers itself through dynamic client registration, sends the user to sign in and receives the user's own access token through the authorization code flow with PKCE. The Supabase config specifies the path to the consent screen in our web app.
+
+The [June 2025 MCP authorization specification](https://modelcontextprotocol.io/specification/2025-06-18/basic/authorization) requires a protected server to publish OAuth 2.0 Protected Resource Metadata (RFC 9728) and point to it in the `WWW-Authenticate` header of a 401. We wrap the handler so it serves that document and adds the header. Hosts like ChatGPT and Claude use it to find where to send the user.
+
+Because the token belongs to the user, every call carries that user's identity. Row level security and the authorization checks inside each function limit the agent to actions the person could take in the app.
+
+## The database decides who the agent is
+
+Supabase's [OAuth server documentation](https://supabase.com/docs/guides/auth/oauth-server) notes that its access tokens carry a `client_id` claim. Our booking functions take that value directly from the verified token and store it on the appointment. This keeps the agent from supplying its own client ID. The example is simplified.
+
+```sql
+insert into appointments (..., agent_client_id)
+values (..., auth.jwt() ->> 'client_id');
+```
+
+That column is how the panel can show that an appointment was booked through an agent, and our database smoke test asserts that a booking made with a client claim is stamped with it.
+
+## What needs no sign-in, and what needs consent
+
+The catalogue defines three access levels for tools.
+
+- **Anonymous.** Search, business profiles, availability and a guest booking with a name and contact. This is what the public booking page already shows.
+- **User.** Booking on the user's account, listing and cancelling their own appointments, and requesting a quote. Without a token the server answers with a sign-in challenge.
+- **Manage.** Owner tools for agenda, time off, services, team, settings, requests, clients and stats.
+
+Supabase Auth issues the standard OAuth scopes and refused our request for a custom `business:manage` scope. We store the permission as a row in Postgres keyed by user, OAuth client and business. A second consent screen writes it under the user's own session. The grant is valid while the user's OAuth consent to that client is active, so revoking the connection ends it. For professionals without owner or admin privileges, the grant covers their own agenda and blocked time.
+
+> **The database enforces the grant**
+>
+> An agent's token also works against the database API directly, so the security checks have to hold even if a caller bypasses the tool list. Tables with private business data have restrictive policies for tokens with a client claim. Public and customer-scoped reads stay available, and every business-side function checks the grant. The MCP server checks it too so it can include a message and a link when it refuses an action.
+
+## Rate limits that survive a fresh isolate
+
+Every caller is counted in a fixed time window, keyed by the agent's OAuth client, the user or the IP address. A write also consumes a second, smaller budget. Since Edge Functions give us no shared memory between requests, a Postgres function increments the counter in a table. That function is the server's only use of the service role key. The server refuses the call if it cannot reach the counter.
+
+## Errors are part of each tool's contract
+
+Postgres functions raise stable codes such as `slot_unavailable` or `too_late_to_cancel`. Each tool declares the codes it can return, and the tool description lists them so the model knows what each failure means. A test reads the migrations, works out every code each tool's functions can reach, and fails unless that code is classified as a refusal, a retry, an outcome that already holds, or an unexpected error.
+
+We log an unexpected error once with safe fields only. The agent gets a support reference and is told to read the current state before retrying, because a change may already have been saved.
+
+## What was hard
+
+- **Custom scopes.** The permission model had to move from the token into the database, with its own consent page and expiry rules.
+- **Hosts that drop error bodies.** When we tested the owner flow in Claude, a 403 carrying the explanation and the grant link reached the user only as a generic error. On our public address the refusal is now a tool error over HTTP 200, so the link gets through.
+- **The resource identifier.** A proxy can change the URL the function sees. RFC 9728 uses the URL the client called.
+
+Reserrva's [guide to AI booking](https://www.reserrva.app/en/guides/let-an-ai-agent-book) describes how the feature works for business owners. I describe how we write and review the code in [our multi-model coding workflow](/posts/multi-model-coding-workflow-build-and-review).
+
+## Frequently asked questions
+
+### Can an MCP server run on Supabase Edge Functions?
+
+Yes. Reserrva's server is one Edge Function speaking the Streamable HTTP transport over POST, stateless, with a new MCP server and transport built for each request.
+
+### How do agents authenticate to Reserrva's MCP server?
+
+Through Supabase Auth acting as an OAuth 2.1 server, with dynamic client registration and PKCE. The agent receives the user's own access token, so row level security and the checks inside each function apply to every call.
+
+### Can an agent set its own client id on a booking?
+
+The booking function stores the client ID from the verified token.
+
+### How does an owner let an agent manage their business?
+
+On a second consent screen, business by business. Supabase Auth issues only standard scopes, so the `business:manage` permission is stored in Postgres and checked by every business-side function.
+
+## Sources
+
+This post draws on Reserrva's Edge Function, shared tool catalogue, migrations, architecture decisions and directory submission notes.
