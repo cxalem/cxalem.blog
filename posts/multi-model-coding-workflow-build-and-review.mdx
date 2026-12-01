@@ -1,0 +1,110 @@
+---
+title: "A multi-model coding workflow with independent review"
+date: "2026-11-11"
+description: "How Reserrva ships code: one model coordinates, builder agents work from narrow briefs, and a model from another vendor reviews each change."
+tags: ["ai code review workflow", "multi-agent coding workflow", "llm code review independent model", "ai pair programming review", "claude code review", "codex review"]
+canonical: "https://www.cxalem.blog/posts/multi-model-coding-workflow-build-and-review"
+---
+
+> I'm Alejandro Mena, the founder of Reserrva, where this article was originally published.
+
+AI coding agents write much of Reserrva's code. What happens between an agent saying it is done and a change getting merged can determine whether a booking platform starts losing appointments.
+
+I use numbers from our own tickets and pull requests to show who does what, how many review rounds changes actually take and where the workflow falls short.
+
+## Four roles
+
+- **The orchestrator** holds the ticket, writes each builder's brief, decides when a finding is real and makes the calls a reviewer cannot, such as which threat model applies.
+- **Builders** each get one narrow brief with the ticket, the files they own, the acceptance tests and the project rules. One builder at a time works on code that touches the database replay.
+- **A design partner** argues through larger decisions before any code exists. Our research and ticket notes record these as debates of two or three rounds that end in a stated decision.
+- **An independent reviewer** runs on a model from a different vendor than the builders. It reads the pull request and the code and returns a verdict with findings ranked by severity.
+
+Our builders work through Claude Code, which is why our pull request descriptions end with its attribution line. One of our earliest plans assigns specification and review to Codex and implementation to Claude. We expect models trained differently to miss different things, and so far that matches our experience.
+
+## One ticket, one brief
+
+Every ticket in our backlog states the code it starts from, checked against `main` on a given date, then the change, the acceptance tests and the paths it owns. Our pull request template asks what the change unlocks, what changed and how each acceptance criterion was verified in a table. It also requires a "Not done / uncertain" section, even when it is empty.
+
+That section makes gaps visible. A builder can say "browser checks not run" so the reviewer knows exactly what remains to be verified.
+
+## What a review round looks like
+
+The reviewer returns **MERGE**, **MERGE AFTER FIXES** or a request for changes. Findings carry a priority from P1 to P3. The builder fixes, the orchestrator checks the fix, and the reviewer looks again until the verdict is clean. Our current plan assumes two or three rounds per pull request, based on the tickets before it.
+
+Each change in the following examples is one reviewed pull request or one batch inside a larger pull request.
+
+- **Privacy policy section for Google user data**
+  - **Rounds** — 2
+  - **What the reviewer caught** — Five findings in round 1, including a retention period off by a day and a deletion promise stronger than the code
+- **One batch of an error-handling change**
+  - **Rounds** — 6
+  - **What the reviewer caught** — Five rounds of fixes, each with tests. Round 6 merged with no findings.
+- **A new write path for a feature in development**
+  - **Rounds** — 6
+  - **What the reviewer caught** — Rows that could reference another tenant's data, and lock orders that could deadlock against the existing panel
+- **Smoke test drift**
+  - **Rounds** — 3
+  - **What the reviewer caught** — Comparisons that should run at a fixed time and compare each offer whole
+- **Local guides on the blog**
+  - **Rounds** — 3
+  - **What the reviewer caught** — Fourteen findings, then three, then none. They included claims stronger than their sources and disclosures placed too late.
+
+In our experience, concurrency findings are the ones a builder misses most often. In one ticket the first round replaced a read followed by an unconditional write with a single conditional write in Postgres. The second round fixed the lock order, and the new concurrency contract fails five of its nine checks against the previous version of the function.
+
+## Verify every finding before acting
+
+The orchestrator treats each finding as a claim to verify against the code before a builder touches anything. Our pull requests record this in plain words, for example "all verified and fixed", and fixes come with a regression test that fails without the fix and passes with it.
+
+Verified findings that can wait get their own tickets to keep the pull request focused. One reliability improvement started as finding five of a first round, was judged non-blocking in the next two, and now has its own ticket.
+
+## Verification is local
+
+We use free-tier GitHub Actions minutes for selected checks and run the main verification locally.
+
+- Type checking and lint across every workspace
+- Unit tests, plus the MCP server's own Deno tests when it changes
+- Contract scripts against a local database that replays every migration
+- The reviewer's verdict, until it is clean
+- The production build, and a smoke run against the deployed server where it applies
+
+Reviewed pull requests merge into a batch branch, and the batch deploys once, after the founder has run the steps only a person can run. The database side of this is in [putting domain rules in Postgres](/posts/domain-rules-in-postgres-rls-and-rpcs).
+
+## The limits
+
+**Cost and latency.** Each round is a full read of the change by another model, and rounds add up. One change, a privacy filter on generated text, went through seventeen rounds. Several later rounds fixed regressions introduced by earlier fixes.
+
+**Confidently wrong, or wrong about scope.** The same change hit our cap on rounds. The orchestrator reversed a hardening step the reviewer had pushed for because it was outside our threat model. I wrote down the threat model so later rounds could use it.
+
+**Checks that need the running app.** In one change the second round found no code defects, and the pull request still recorded outstanding browser and simulator checks in both languages. Those checks need someone to see the running app.
+
+> **What still needs a person**
+>
+> Product decisions, the threat model, anything that touches production or an external console (database pushes, device builds, payment and messaging provider settings), and the final call on whether a residual risk is acceptable.
+
+We used the same workflow to build [our MCP server on Supabase](/posts/mcp-server-on-supabase-with-oauth). Reserrva's [guide to AI booking](https://www.reserrva.app/en/guides/let-an-ai-agent-book) explains the feature from a business owner's perspective.
+
+## Frequently asked questions
+
+### Why use a reviewer model from a different vendor?
+
+Our rationale is that models from different vendors miss different things, so a reviewer from another vendor is less likely to share the builder's blind spots. That has matched our experience so far.
+
+### How many review rounds does a change take?
+
+Reserrva's plan assumes two or three per pull request. Recent changes took two, three or six, and one took seventeen.
+
+### Do you act on every finding?
+
+We check each finding against the code first. We fix confirmed blockers with a regression test and open tickets for confirmed findings that can wait.
+
+### Does this replace CI?
+
+We rely on local verification and selected free-tier GitHub Actions checks. The local gate covers type checking, lint, tests, contract scripts against a replayed database, the review verdict and the production build.
+
+### What does a human still do?
+
+Product and threat-model decisions, every production or console step, and accepting or rejecting residual risk.
+
+## Sources
+
+The numbers in this post come from Reserrva's backlog, plans and merged pull request descriptions.

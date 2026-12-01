@@ -1,0 +1,114 @@
+---
+title: "Solana dApp templates: which one to start from"
+date: "2026-11-11"
+description: "The official create-solana-dapp templates compared: Next.js or Vite, Kit or web3.js v3, Anchor or not, web or mobile, and what each leaves to you."
+tags: ["solana dapp template", "create-solana-dapp templates", "solana starter template next.js", "solana react template", "anchor template", "solana kit template"]
+canonical: "https://www.cxalem.blog/posts/solana-dapp-templates-which-to-start-from"
+---
+
+> I'm Alejandro Mena, the founder of Reserrva, where this article was originally published. I also maintain the Solana Foundation templates repository discussed here.
+
+The official starting point for a Solana front end is the [Solana Foundation's templates repository](https://github.com/solana-foundation/templates), which supplies templates for the `create-solana-dapp` CLI. This guide compares the options as they stood on 11 November 2026.
+
+## What the repository is and how to use it
+
+The repository describes itself as "Official templates for create-solana-dapp", is published under the MIT licence, and has a browsable gallery at [solana.com/developers/templates](https://solana.com/developers/templates). The [create-solana-dapp README](https://github.com/solana-foundation/create-solana-dapp) says the CLI "automates the initialization of predefined Solana templates" and points to this repository for the official ones.
+
+Run the CLI without arguments to choose a template interactively.
+
+```shell
+pnpm create solana-dapp@latest
+```
+
+To name a template directly, use the form shown in its README. This command selects the Kit template for Next.js.
+
+```shell
+npx -y create-solana-dapp@latest -t solana-foundation/templates/kit/nextjs
+```
+
+The `-t` flag accepts anything [giget](https://github.com/unjs/giget) accepts, so it also works with templates outside this repository.
+
+## The template families
+
+The [repository README](https://github.com/solana-foundation/templates) groups templates into Kit, Web3.js, Mobile and Community. The full list is in [TEMPLATES.md](https://github.com/solana-foundation/templates/blob/main/TEMPLATES.md). For each general-purpose template below, its `package.json` and README describe what it ships with.
+
+- **`kit/nextjs`**
+  - **What it is for** — A web app that connects a wallet and sends transactions
+  - **What it ships with** — Next.js 16, Tailwind v4, `@solana/kit` with Kit plugins and `@solana/react`. It includes SOL transfer, token and memo actions and tests against a local runtime.
+- **`kit/nextjs-anchor`**
+  - **What it is for** — A web app plus your own on-chain program in one repo
+  - **What it ships with** — Next.js, Tailwind, `@solana/kit`, an Anchor vault program and a Codama-generated TypeScript client
+- **`kit/react-vite`**
+  - **What it is for** — A single-page app without a server framework
+  - **What it ships with** — React, Vite, Tailwind v4, `@solana/client` and `@solana/react-hooks`
+- **`kit/react-vite-anchor`**
+  - **What it is for** — The Vite option with an on-chain program
+  - **What it ships with** — React, Vite, Tailwind, `@solana/react-hooks`, an Anchor vault program and Codama
+- **`web3js/web3js-nextjs` and `web3js-react-vite`**
+  - **What it is for** — Teams that want the class-based `Connection` and `PublicKey` API
+  - **What it ships with** — `@solana/web3.js` v3, `@solana/wallet-adapter` v3, Tailwind and SPL token actions. The Next.js template adds Sign In With Solana.
+- **`mobile/kit-expo-minimal` and `kit-expo-uniwind`**
+  - **What it is for** — A React Native app for Solana Mobile
+  - **What it ships with** — Expo, React Native, Solana Kit and the Mobile Wallet Adapter
+- **`community/*`**
+  - **What it is for** — Specific use cases such as payments, passkey or embedded wallets, airdrops and indexing
+  - **What it ships with** — Varies by template. Contributors maintain their own templates.
+
+The Kit category also holds narrower starters (DAS NFT viewer, hardware-wallet sign-in, server-side signing with `@solana/keychain`, a subscriptions program), and Mobile keeps three `web3js-expo` variants. The README groups them by category without ranking them.
+
+## How to choose
+
+Four constraints settle most cases. Take them in order.
+
+**Do you need your own on-chain program in the same repo?** If yes, start from `kit/nextjs-anchor` or `kit/react-vite-anchor`. Both include an `anchor/` workspace and a `setup` script that builds the program and generates the client. If you only call existing programs, the plain `kit/nextjs` already covers transfers, tokens and memos.
+
+**Which framework do you already know?** Choose Next.js for server routes and the App Router, or Vite for a client-only app. Sticking with a familiar framework lets you focus on learning Solana.
+
+**Which client library does the rest of your stack use?** Solana's documentation calls `@solana/kit` ["the recommended TypeScript SDK"](https://solana.com/docs/clients/official/javascript), and its [frontend guide](https://solana.com/docs/frontend) is built on it. The SDK documentation says web3.js v3 rebuilds the classic API on Kit internals for teams upgrading an existing web3.js app or preferring that style. The `web3js/` templates match that API, and the Kit templates match the frontend guide.
+
+**Web or mobile?** For a native Android app on Solana Mobile, start with a `mobile/` template. The CLI prints instructions for building the Android app locally.
+
+## What a template does not decide for you
+
+- **An RPC provider for mainnet.** The web3.js Next.js README warns that the public mainnet endpoint rejects most browser traffic and asks you to supply your own URL.
+- **Wallet UX.** Choose which wallets to support and decide what happens when none is installed.
+- **Transaction error handling.** The `nextjs-anchor` README lists readable messages for common errors. Use those as a starting point for handling errors in your own flows.
+- **Tests.** The `kit/nextjs` and web3.js web templates include tests, and the Anchor templates test the program. You'll need to add a test script to `kit/react-vite`.
+- **Deployment.** Plan deployments for the front end and, if you have one, the program to devnet and mainnet.
+- **Secrets and environment variables.** The web3.js Next.js template, for example, needs a session secret for sign-in.
+
+## Common mistakes when starting from a template
+
+**Shipping the template's program ID.** The `nextjs-anchor` README explains that its `setup` script builds with `--ignore-keys`, so the program keeps the devnet ID that ships with the template. To deploy your own program, follow its deploy steps, which build without that flag.
+
+**Trusting an old tutorial's template name.** On 28 October 2026 the repository removed its legacy web3.js templates. Copy the current template path from [TEMPLATES.md](https://github.com/solana-foundation/templates/blob/main/TEMPLATES.md).
+
+**Ignoring the Node version.** The `kit/nextjs` and `web3js-nextjs` READMEs require Node.js 24 or newer.
+
+**Keeping the demo as the product.** The vault, the memo button and the airdrop exist to show the wiring. My advice is to remove any demo features your product won't use before building on the template.
+
+> **Community templates**
+>
+> Community templates live in the same repository and appear in the CLI, but [their guide](https://github.com/solana-foundation/templates/blob/main/COMMUNITY_TEMPLATE_GUIDE.md) says they are maintained by the community. Read the README and check recent commits before you depend on one.
+
+## Frequently asked questions
+
+### What is the official Solana dApp template?
+
+The official templates for the `create-solana-dapp` CLI live in the `solana-foundation/templates` repository on GitHub, under the MIT licence, grouped as Kit, Web3.js, Mobile and Community.
+
+### How do you create a Solana app from a template?
+
+Run `pnpm create solana-dapp@latest` and pick one, or select a template with the `-t` flag. For example, run `npx -y create-solana-dapp@latest -t solana-foundation/templates/kit/nextjs` to select the Kit template for Next.js.
+
+### Is there a Solana template with Anchor and Next.js?
+
+Yes. `kit/nextjs-anchor` combines Next.js, Tailwind, `@solana/kit` and an Anchor vault program with a Codama-generated client. `kit/react-vite-anchor` does the same with React and Vite.
+
+### Which should you use, @solana/kit or web3.js?
+
+Solana's documentation recommends `@solana/kit` for TypeScript. It describes web3.js v3 as the option if you're upgrading an existing web3.js app or prefer its class-based API. The repository has templates for both.
+
+## Sources
+
+I checked the technical details against the templates repository, the create-solana-dapp README and Solana's documentation on 11 November 2026. Templates change often, so check the current README before choosing one.

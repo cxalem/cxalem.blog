@@ -9,6 +9,7 @@ export interface PostMetadata {
   date?: string;
   description?: string;
   tags?: string[];
+  canonical?: string;
   slug: string;
 }
 

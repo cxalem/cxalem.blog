@@ -1,0 +1,100 @@
+---
+title: "Domain rules in Postgres: RLS for auth, RPCs as the API"
+date: "2026-11-11"
+description: "Why Reserrva keeps booking rules in Postgres: RLS as the authorisation layer, RPCs with stable error codes as the API, and thin web, mobile and AI clients."
+tags: ["supabase rls architecture", "postgres rpc business logic", "row level security as authorization", "supabase without backend", "postgres exclusion constraint booking", "supabase rpc error codes"]
+canonical: "https://www.cxalem.blog/posts/domain-rules-in-postgres-rls-and-rpcs"
+---
+
+> I'm Alejandro Mena, the founder of Reserrva, where this article was originally published.
+
+Reserrva's clients are a Next.js web app, an Expo app for business owners and AI agents that connect through an MCP server. They read the same data and change it through the same functions. Each client exposes the operations it needs. If each one carried its own copy of the rules for booking, cancelling or computing free slots, they would drift apart within weeks.
+
+So the rules live in Postgres. Row level security decides which rows a caller can reach, Postgres functions decide which changes are legal, and the clients validate input, call a function and render the result. Here is how that works and what it costs.
+
+## Why the rules belong in the database
+
+Our first architecture decision puts domain transitions in Postgres. Transactional functions handle availability, booking, cancellation, quotes, invitations and membership changes. The web app, mobile app and agent tools act as adapters. Shared Zod schemas check the shape of input. Postgres enforces authorisation, eligibility, prices and concurrency, including for calls that bypass our apps entirely.
+
+A user's session token works against the database API directly, so the rules have to hold there for every caller. An exclusion constraint on the appointments table prevents double booking even when a caller skips the TypeScript availability check. Here's a simplified version.
+
+```sql
+alter table appointments add constraint no_double_booking
+  exclude using gist (staff_id with =, period with &&)
+  where (status in ('pending', 'confirmed'));
+```
+
+Two live appointments for the same professional cannot overlap, whichever code path inserts them. Our smoke test checks this over a privileged database connection too, with a raw insert that skips every function, and expects the constraint to refuse it.
+
+## RLS and domain transitions
+
+The row level security migration starts with a few principles. The public sees only what a booking page needs. Members see their business. Owners and admins change it, and staff change their own rows. Customers see their own appointments, requests and payments. Money tables are read-only for everyone except the server.
+
+If a member can update a business row, RLS alone lets them update every column of it, including billing fields. So our second decision assigns authority field by field and routes changes to booking state, prices or membership through functions. Our smoke test checks, for example, that an owner cannot move their own business into a billing-controlled state or flip a billing flag with a direct update.
+
+The functions run with the definer's rights, set an empty search path, grant execute only to the roles that need it, and check authorisation inside the function body. When we added AI agents, we put restrictive policies on tables that hold a business's private data for tokens issued to an OAuth client, kept public and customer-scoped reads available, and added a guard to each business-side function. Restrictive policies are combined with AND, so they also cover any permissive policy added later. The details are in [how we built the MCP server](/posts/mcp-server-on-supabase-with-oauth).
+
+## Errors are a versioned contract
+
+Functions raise stable codes such as `slot_unavailable`, `too_late_to_cancel` and `offer_changed`. The public list lives in our database package and has more than a hundred entries. The web and mobile apps map each code to user-facing copy in Spanish and English.
+
+A second list holds internal codes that only a background worker reads. A test scans every migration and fails when a function raises a code with no recorded disposition, so a new code cannot ship without someone deciding how it is handled.
+
+## Money, time and snapshots
+
+- **Money** — Integer cents, with the currency taken from the business
+- **Instants** — `timestamptz`, rendered in the business's time zone on business screens and the device's on customer screens
+- **Opening hours and schedules** — Local time values, interpreted in the business's time zone
+- **Past bookings** — Service name, price and duration copied onto the appointment at booking
+
+The snapshot rule means a business can raise a price tomorrow without rewriting what a customer paid last month. The public booking page also sends back a database-generated fingerprint of the offer that was on screen. The booking function refuses with `offer_changed` if the price or duration moved after the customer saw it.
+
+## Where the service role is allowed
+
+Browsers and the mobile app use the public key with the user's session. The service role key bypasses RLS and stays on the server for purposes such as Stripe webhooks, push notification fan-out, scheduled jobs and signed links for private uploads. We document each purpose in our project instructions or architecture decisions. The MCP server uses the key only for its rate-limit counter.
+
+> **Verified billing state**
+>
+> Billing state is written from verified webhook events and verified server-side reconciliation. Each event is recorded so it applies once. Client redirects leave payment and appointment state alone.
+
+## How we test it
+
+`pnpm db:smoke` is a contract test that runs against a real database. It creates throwaway users and businesses and then acts as each of them by setting the JWT claims and the role inside a transaction, so RLS and `auth.uid()` behave as they would for a real request. It checks results and error codes for several cases. A customer can book a slot, a second attempt for that slot is refused, the buffer after a service is respected, an agent's booking carries its client ID, and a customer cannot rename a business.
+
+Next to it sit roughly a hundred narrower contract scripts, and a disposable local stack that replays every migration from scratch. Our engineering standards ask for a fresh replay and real-role tests, positive and negative, for any change to SQL, RLS or functions.
+
+## Append-only migrations
+
+We keep merged migrations intact, write changes in new files and generate TypeScript types from the migrated database. The repository has well over 150 migrations. In one recent pull request, the description flagged a comment-only edit to a merged migration as breaking the rule and left it for reviewers to judge.
+
+## The honest costs
+
+- **SQL is harder to review.** Changing one line of a function means a new migration that re-creates the whole function, so the diff shows the entire function body in a new file.
+- **Refactoring is slow.** Renaming a concept touches functions, policies, generated types and every caller.
+- **Migrations are forever.** A mistake gets fixed forward, in another file.
+- **The local stack is heavy.** Replaying everything needs a running Supabase stack, and ours runs on one machine.
+- **Coverage has gaps.** Our standards still list integration tests through the HTTP API, auth and realtime as work to add.
+
+We accept those costs to keep one version of the booking rules across all three clients. I describe how we write and review the code in [our multi-model coding workflow](/posts/multi-model-coding-workflow-build-and-review). Reserrva's [guide to AI booking](https://www.reserrva.app/en/guides/let-an-ai-agent-book) describes how the feature works for business owners.
+
+## Frequently asked questions
+
+### Can you build an app on Supabase without a separate backend?
+
+Yes, for the domain rules. Reserrva keeps them in Postgres functions and RLS. It runs server code for webhooks, notifications, scheduled jobs and other documented purposes that need the service role.
+
+### Is row level security enough for authorisation?
+
+RLS decides which rows a caller can reach. Reserrva uses functions to enforce the remaining checks on which columns can change and which state transitions are legal.
+
+### How does Reserrva prevent double bookings?
+
+With an exclusion constraint on the appointments table, so two live appointments for the same professional cannot overlap whichever code inserts them.
+
+### How do clients handle errors from Postgres functions?
+
+Functions raise stable codes from a shared list, and each client maps them to its own copy in Spanish and English. Raw Postgres errors are never shown.
+
+## Sources
+
+This post draws on Reserrva's project instructions, architecture decisions, migrations, database package and smoke test.
